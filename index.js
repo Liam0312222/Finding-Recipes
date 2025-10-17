@@ -1,24 +1,33 @@
+// Client-only version: no API calls
+
 document.getElementById("button").addEventListener('click', () => {
     let inputValue = document.getElementById('inputName').value
     if (!inputValue.trim()) { showAlert('Please enter a dish name to search', 'warning'); return; }
     const existingResults = document.getElementById('searchResults');
     if (existingResults) { existingResults.remove(); }
     showLoading();
-    fetch(`https://www.themealdb.com/api/json/v1/1/search.php?s=${inputValue}`)
-        .then(response => response.json())
-        .then(data => {
+    const themealdbPromise = fetch(`https://www.themealdb.com/api/json/v1/1/search.php?s=${inputValue}`).then(r => r.json()).catch(() => ({ meals: [] }));
+    Promise.all([themealdbPromise])
+        .then(([apiData]) => {
             hideLoading();
             let allRecipes = [];
-            if (data.meals && data.meals.length > 0) { allRecipes = allRecipes.concat(data.meals); }
+            if (apiData.meals && apiData.meals.length > 0) { allRecipes = allRecipes.concat(apiData.meals); }
+            // Include locally uploaded recipes
             const uploadedRecipes = JSON.parse(localStorage.getItem('uploadedRecipes') || '[]');
             const matchingUploadedRecipes = uploadedRecipes.filter(recipe => 
                 recipe.name.toLowerCase().includes(inputValue.toLowerCase())
             );
             const convertedUploadedRecipes = matchingUploadedRecipes.map(recipe => ({
-                idMeal: `uploaded_${recipe.id}`, strMeal: recipe.name, strCategory: 'User Uploaded',
-                strArea: 'Custom Recipe', strMealThumb: recipe.image || 'https://via.placeholder.com/300x200?text=No+Image',
-                strInstructions: recipe.instructions, strIngredient1: recipe.ingredients.join('\n'), strMeasure1: '',
-                isUploaded: true, cookingTime: recipe.cookingTime, servings: recipe.servings
+                idMeal: `uploaded_${recipe.id}`,
+                strMeal: recipe.name,
+                strCategory: 'User Uploaded',
+                strArea: 'Local',
+                strMealThumb: recipe.image || 'https://via.placeholder.com/300x200?text=No+Image',
+                strInstructions: recipe.instructions,
+                strIngredient1: (recipe.ingredients || []).join('\n'),
+                isUploaded: true,
+                cookingTime: recipe.cookingTime,
+                servings: recipe.servings
             }));
             allRecipes = allRecipes.concat(convertedUploadedRecipes);
             if (allRecipes.length > 0) { displaySearchResults(allRecipes); }
@@ -76,12 +85,13 @@ function displaySearchResults(meals) {
                             `<p class="small text-muted">${meal.strInstructions || 'No instructions available'}</p>`
                         }
                         <div class="d-flex gap-2 mt-3">
-                            <button class="btn btn-warning btn-sm flex-fill" onclick="archiveUploadedRecipe(${meal.idMeal.replace('uploaded_', '')})" title="Archive Recipe">
-                                <i class="bi bi-archive"></i> Archive
-                            </button>
-                            <button class="btn btn-danger btn-sm" onclick="deleteUploadedRecipe(${meal.idMeal.replace('uploaded_', '')})" title="Delete Recipe">
-                                <i class="bi bi-trash"></i> Delete
-                            </button>
+                            ${meal.isFromDb ? `
+                                <button class="btn btn-danger btn-sm" onclick="deleteDbRecipe(${meal.dbId})" title="Delete Recipe">
+                                    <i class="bi bi-trash"></i> Delete
+                                </button>
+                            ` : `
+                                <button class=\"btn btn-warning btn-sm flex-fill\" onclick=\"archiveUploadedRecipe(${meal.idMeal.replace('uploaded_', '')})\" title=\"Archive Recipe\">\n                                    <i class=\"bi bi-archive\"></i> Archive\n                                </button>\n                                <button class=\"btn btn-danger btn-sm\" onclick=\"deleteUploadedRecipe(${meal.idMeal.replace('uploaded_', '')})\" title=\"Delete Recipe\">\n                                    <i class=\"bi bi-trash\"></i> Delete\n                                </button>
+                            `}
                         </div>
                     </div>
                 </div>
@@ -188,12 +198,18 @@ document.getElementById("recipeUploadForm").addEventListener('submit', function(
     const cookingTime = document.getElementById('cookingTime').value;
     const servings = document.getElementById('servings').value;
     const imageFile = document.getElementById('recipeImage').files[0];
-    const recipe = { id: Date.now(), name: recipeName, ingredients: ingredients.split('\n').filter(ingredient => ingredient.trim() !== ''), instructions: instructions, cookingTime: parseInt(cookingTime), servings: parseInt(servings), image: null, dateAdded: new Date().toLocaleDateString() };
+    const ingredientsArray = ingredients.split('\n').filter(ingredient => ingredient.trim() !== '');
+    const baseRecipe = { name: recipeName, ingredients: ingredientsArray, instructions: instructions, cookingTime: parseInt(cookingTime), servings: parseInt(servings) };
     if (imageFile) {
         const reader = new FileReader();
-        reader.onload = function(e) { recipe.image = e.target.result; saveRecipe(recipe); };
+        reader.onload = function(ev) {
+            const imageDataUrl = ev.target.result;
+            createRecipeOnServer({ ...baseRecipe, imageDataUrl });
+        };
         reader.readAsDataURL(imageFile);
-    } else { saveRecipe(recipe); }
+    } else {
+        createRecipeOnServer(baseRecipe);
+    }
 });
 
 function deleteUploadedRecipe(recipeId) {
@@ -210,18 +226,22 @@ function deleteUploadedRecipe(recipeId) {
     }
 }
 
-function saveRecipe(recipe) {
-    let recipes = JSON.parse(localStorage.getItem('uploadedRecipes') || '[]');
-    recipes.push(recipe);
-    localStorage.setItem('uploadedRecipes', JSON.stringify(recipes));
-    const form = document.getElementById('recipeUploadForm');
-    if (form) { form.reset(); }
-    const message = recipe.source ? 'Recipe saved to your collection!' : 'Recipe uploaded successfully!';
-    showAlert(message, 'success');
-    const searchInput = document.getElementById('inputName');
-    if (searchInput) {
-        searchInput.value = recipe.name;
-        document.getElementById('button').click();
+// No DB delete in client-only mode
+
+function createRecipeOnServer(payload) {
+    try {
+        const recipe = { id: Date.now(), name: payload.name, ingredients: payload.ingredients, instructions: payload.instructions, cookingTime: payload.cookingTime, servings: payload.servings, image: payload.imageDataUrl || null, dateAdded: new Date().toLocaleDateString() };
+        let recipes = JSON.parse(localStorage.getItem('uploadedRecipes') || '[]');
+        recipes.push(recipe);
+        localStorage.setItem('uploadedRecipes', JSON.stringify(recipes));
+        const form = document.getElementById('recipeUploadForm');
+        if (form) { form.reset(); }
+        showAlert('Recipe uploaded successfully!', 'success');
+        const searchInput = document.getElementById('inputName');
+        if (searchInput) { searchInput.value = payload.name; document.getElementById('button').click(); }
+    } catch (err) {
+        console.error('Upload error:', err);
+        showAlert('Error uploading recipe locally.', 'danger');
     }
 }
 
